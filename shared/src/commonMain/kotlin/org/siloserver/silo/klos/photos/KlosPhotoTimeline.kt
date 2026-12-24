@@ -45,10 +45,12 @@ class KlosPhotoTimeline(
         job = scope.launch { fetch(reset = true) }
     }
 
-    fun loadMore() {
+    /** Loads the next page. After a failure only an explicit [retry] asks again, so scrolling never hammers the server. */
+    fun loadMore(retry: Boolean = false) {
         val current = _state.value
         if (current.loading || current.endReached || !current.loaded) return
-        _state.update { it.copy(loading = true) }
+        if (current.failed && !retry) return
+        _state.update { it.copy(loading = true, failed = false) }
         job = scope.launch { fetch(reset = false) }
     }
 
@@ -58,7 +60,7 @@ class KlosPhotoTimeline(
                 cursor = page.nextCursor
                 _state.update {
                     it.copy(
-                        assets = if (reset) page.items else it.assets + page.items,
+                        assets = (if (reset) page.items else it.assets + page.items).distinctBy { a -> a.id },
                         loading = false,
                         loaded = true,
                         failed = false,

@@ -94,7 +94,7 @@ fun TvKlosPhotoLibrary(
     var tab by rememberSaveable(library.id) { mutableStateOf(TvKlosPhotoTab.Photos) }
     var filter by rememberSaveable(library.id) { mutableStateOf(KlosPhotoFilter.All) }
     val trail = remember(library.id) { mutableStateListOf<Pair<String, String>>() }
-    var viewer by remember { mutableStateOf<Pair<List<KlosPhotoAsset>, Int>?>(null) }
+    var viewer by remember { mutableStateOf<Pair<KlosPhotoTimeline, Int>?>(null) }
 
     BackHandler(enabled = viewer == null && tab == TvKlosPhotoTab.Albums && trail.isNotEmpty()) {
         trail.removeAt(trail.lastIndex)
@@ -127,18 +127,18 @@ fun TvKlosPhotoLibrary(
                     filter = filter,
                     albums = emptyList(),
                     onEnter = {},
-                    onOpen = { assets, index -> viewer = assets to index },
+                    onOpen = { timeline, index -> viewer = timeline to index },
                 )
                 TvKlosPhotoTab.Albums -> TvKlosAlbumBrowser(
                     libraryId = library.id,
                     parent = trail.lastOrNull()?.first,
                     onEnter = { trail.add(it.id to it.name) },
-                    onOpen = { assets, index -> viewer = assets to index },
+                    onOpen = { timeline, index -> viewer = timeline to index },
                 )
             }
         }
-        viewer?.let { (assets, index) ->
-            TvKlosPhotoViewer(assets, index, onDismiss = { viewer = null })
+        viewer?.let { (timeline, index) ->
+            TvKlosPhotoViewer(timeline, index, onDismiss = { viewer = null })
         }
     }
 }
@@ -167,7 +167,7 @@ private fun TvKlosTimelineGrid(
     filter: KlosPhotoFilter,
     albums: List<KlosPhotoAlbum>,
     onEnter: (KlosPhotoAlbum) -> Unit,
-    onOpen: (List<KlosPhotoAsset>, Int) -> Unit,
+    onOpen: (KlosPhotoTimeline, Int) -> Unit,
 ) {
     val api = koinInject<KlosPhotoApi>()
     val scope = rememberCoroutineScope()
@@ -181,7 +181,7 @@ private fun TvKlosTimelineGrid(
             .collect { (last, total) -> if (last != null && total > 0 && last >= total - 24) timeline.loadMore() }
     }
     when {
-        !state.loaded && state.failed -> TvKlosMessage(KlosPhotoText.get("error", lang))
+        !state.loaded && state.failed -> TvKlosMessage(KlosPhotoText.get("error", lang), retry = timeline::reload)
         !state.loaded -> Box(Modifier.fillMaxSize())
         state.assets.isEmpty() && albums.isEmpty() -> TvKlosMessage(KlosPhotoText.get("empty", lang), KlosPhotoText.get("emptyBody", lang))
         else -> LazyVerticalGrid(
@@ -193,7 +193,6 @@ private fun TvKlosTimelineGrid(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             items(albums, key = { "album-${it.id}" }) { item -> TvKlosAlbumCard(item, lang) { onEnter(item) } }
-            val all = state.assets
             var offset = 0
             state.days.forEach { day ->
                 val start = offset
@@ -206,9 +205,14 @@ private fun TvKlosTimelineGrid(
                 }
                 items(day.assets, key = { "a-${it.id}" }) { asset ->
                     val index = start + day.assets.indexOf(asset)
-                    TvKlosTile(asset) { onOpen(all, index) }
+                    TvKlosTile(asset) { onOpen(timeline, index) }
                 }
                 offset += day.assets.size
+            }
+            if (state.failed) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    Row { TvKlosChip(KlosPhotoText.get("retry", lang), false) { timeline.loadMore(retry = true) } }
+                }
             }
         }
     }
@@ -254,18 +258,20 @@ private fun TvKlosAlbumBrowser(
     libraryId: Int,
     parent: String?,
     onEnter: (KlosPhotoAlbum) -> Unit,
-    onOpen: (List<KlosPhotoAsset>, Int) -> Unit,
+    onOpen: (KlosPhotoTimeline, Int) -> Unit,
 ) {
     val api = koinInject<KlosPhotoApi>()
     val lang = tvKlosLanguage()
     var albums by remember(libraryId, parent) { mutableStateOf<KlosPhotoAlbums?>(null) }
     var failed by remember(libraryId, parent) { mutableStateOf(false) }
-    LaunchedEffect(libraryId, parent) {
+    var attempt by remember(libraryId, parent) { mutableIntStateOf(0) }
+    LaunchedEffect(libraryId, parent, attempt) {
+        failed = false
         api.albums(libraryId, parent).onSuccess { albums = it }.onFailure { failed = true }
     }
     val loaded = albums
     when {
-        loaded == null && failed -> TvKlosMessage(KlosPhotoText.get("error", lang))
+        loaded == null && failed -> TvKlosMessage(KlosPhotoText.get("error", lang), retry = { attempt++ })
         loaded == null -> Box(Modifier.fillMaxSize())
         parent == null -> if (loaded.albums.isEmpty()) {
             TvKlosMessage(KlosPhotoText.get("noAlbums", lang))
@@ -317,26 +323,36 @@ private fun TvKlosAlbumCard(album: KlosPhotoAlbum, lang: String, onClick: () -> 
 }
 
 @Composable
-private fun TvKlosMessage(title: String, body: String? = null) {
+private fun TvKlosMessage(title: String, body: String? = null, retry: (() -> Unit)? = null) {
+    val lang = tvKlosLanguage()
     Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
         Icon(Icons.Filled.PhotoLibrary, null, modifier = Modifier.size(56.dp))
         Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(top = 12.dp))
         body?.let { Text(it, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp)) }
+        retry?.let {
+            Spacer(Modifier.size(12.dp))
+            TvKlosChip(KlosPhotoText.get("retry", lang), false, it)
+        }
     }
 }
 
 /**
  * Full-screen viewer. Left/Right step through the assets, Down shows the
- * details, OK replays a Live or Motion Photo; a video plays with the player's
- * own controls. Back closes the details, then the viewer.
+ * details, OK replays a Live or Motion Photo and pauses or resumes a video.
+ * Back closes the details, then the viewer.
  */
 @Composable
-private fun TvKlosPhotoViewer(assets: List<KlosPhotoAsset>, startIndex: Int, onDismiss: () -> Unit) {
+private fun TvKlosPhotoViewer(timeline: KlosPhotoTimeline, startIndex: Int, onDismiss: () -> Unit) {
     val lang = tvKlosLanguage()
-    var index by remember { mutableIntStateOf(startIndex.coerceIn(0, (assets.size - 1).coerceAtLeast(0))) }
+    // The live list, so stepping goes on past what the grid had loaded.
+    val state by timeline.state.collectAsState()
+    val assets = state.assets
+    var index by remember { mutableIntStateOf(startIndex) }
     var info by remember { mutableStateOf(false) }
     val asset = assets.getOrNull(index) ?: return
     var motion by remember(asset.id) { mutableStateOf(asset.hasMotion) }
+    var playing by remember(asset.id) { mutableStateOf(true) }
+    LaunchedEffect(index, assets.size) { if (index >= assets.size - 10) timeline.loadMore() }
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
     BackHandler { if (info) info = false else onDismiss() }
@@ -354,8 +370,11 @@ private fun TvKlosPhotoViewer(assets: List<KlosPhotoAsset>, startIndex: Int, onD
                     // Arrows never leave the viewer for the grid underneath.
                     Key.DirectionDown -> { if (!asset.isVideo) info = true; true }
                     Key.DirectionUp -> { info = false; true }
-                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter ->
-                        if (asset.hasMotion) { motion = true; true } else false
+                    Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.MediaPlayPause -> when {
+                        asset.isVideo -> { playing = !playing; true }
+                        asset.hasMotion -> { motion = true; true }
+                        else -> false
+                    }
                     else -> false
                 }
             }
@@ -363,7 +382,7 @@ private fun TvKlosPhotoViewer(assets: List<KlosPhotoAsset>, startIndex: Int, onD
     ) {
         val video = asset.videoUrl
         if (asset.isVideo && video != null) {
-            KlosPhotoVideoPlayer(url = video, modifier = Modifier.fillMaxSize())
+            KlosPhotoVideoPlayer(url = video, modifier = Modifier.fillMaxSize(), playing = playing)
         } else {
             AsyncImage(asset.previewUrl, asset.fileName, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
             if (asset.hasMotion && video != null && motion) {

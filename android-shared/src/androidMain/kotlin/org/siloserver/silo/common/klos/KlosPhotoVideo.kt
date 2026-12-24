@@ -75,21 +75,24 @@ fun KlosMotionVideo(
     )
 }
 
-/** A video from a photo library, with the standard Media3 controls. */
+/** A video from a photo library, with the standard Media3 controls. [playing] starts and pauses it from outside. */
 @OptIn(UnstableApi::class)
 @Composable
 fun KlosPhotoVideoPlayer(
     url: String,
     modifier: Modifier = Modifier,
-    autoPlay: Boolean = true,
+    playing: Boolean = true,
 ) {
     val context = LocalContext.current
     val player = remember(url) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(url))
             prepare()
-            playWhenReady = autoPlay
         }
+    }
+    LaunchedEffect(player, playing) {
+        if (playing && player.playbackState == Player.STATE_ENDED) player.seekTo(0)
+        player.playWhenReady = playing
     }
     DisposableEffect(player) { onDispose { player.release() } }
     AndroidView(

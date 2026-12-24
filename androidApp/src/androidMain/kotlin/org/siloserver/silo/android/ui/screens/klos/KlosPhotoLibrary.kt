@@ -114,7 +114,7 @@ fun KlosPhotoLibrary(
     var filter by rememberSaveable(libraryId) { mutableStateOf(KlosPhotoFilter.All) }
     // Album trail as (id, name) pairs; empty is the library's top level.
     val trail = remember(libraryId) { mutableStateListOf<Pair<String, String>>() }
-    var viewer by remember { mutableStateOf<Pair<List<KlosPhotoAsset>, Int>?>(null) }
+    var viewer by remember { mutableStateOf<Pair<KlosPhotoTimeline, Int>?>(null) }
 
     BackHandler(enabled = tab == KlosPhotoTab.Albums && trail.isNotEmpty()) { trail.removeAt(trail.lastIndex) }
 
@@ -153,7 +153,7 @@ fun KlosPhotoLibrary(
                     libraryId = libraryId,
                     album = null,
                     filter = filter,
-                    onOpen = { assets, index -> viewer = assets to index },
+                    onOpen = { timeline, index -> viewer = timeline to index },
                 )
             }
             KlosPhotoTab.Albums -> {
@@ -177,14 +177,14 @@ fun KlosPhotoLibrary(
                     libraryId = libraryId,
                     parent = trail.lastOrNull()?.first,
                     onEnter = { album -> trail.add(album.id to album.name) },
-                    onOpen = { assets, index -> viewer = assets to index },
+                    onOpen = { timeline, index -> viewer = timeline to index },
                 )
             }
         }
     }
 
-    viewer?.let { (assets, index) ->
-        KlosPhotoViewer(assets = assets, startIndex = index, onDismiss = { viewer = null })
+    viewer?.let { (timeline, index) ->
+        KlosPhotoViewer(timeline = timeline, startIndex = index, onDismiss = { viewer = null })
     }
 }
 
@@ -193,7 +193,7 @@ private fun KlosPhotoTimelineGrid(
     libraryId: Int,
     album: String?,
     filter: KlosPhotoFilter,
-    onOpen: (List<KlosPhotoAsset>, Int) -> Unit,
+    onOpen: (KlosPhotoTimeline, Int) -> Unit,
     header: (LazyGridScope.() -> Unit)? = null,
 ) {
     val api = koinInject<KlosPhotoApi>()
@@ -226,7 +226,6 @@ private fun KlosPhotoTimelineGrid(
                     KlosPhotoMessage(KlosPhotoText.get("empty", lang), body = KlosPhotoText.get("emptyBody", lang))
                 }
             }
-            val all = state.assets
             var offset = 0
             state.days.forEach { day ->
                 val start = offset
@@ -240,7 +239,7 @@ private fun KlosPhotoTimelineGrid(
                 }
                 items(day.assets, key = { "a-${it.id}" }) { asset ->
                     val index = start + day.assets.indexOf(asset)
-                    KlosPhotoTile(asset, onClick = { onOpen(all, index) })
+                    KlosPhotoTile(asset, onClick = { onOpen(timeline, index) })
                 }
                 offset += day.assets.size
             }
@@ -249,6 +248,10 @@ private fun KlosPhotoTimelineGrid(
                     Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(Modifier.size(24.dp))
                     }
+                }
+            } else if (state.failed) {
+                item(span = { GridItemSpan(maxLineSpan) }) {
+                    KlosPhotoMessage(KlosPhotoText.get("error", lang), retry = { timeline.loadMore(retry = true) })
                 }
             }
         }
@@ -300,7 +303,7 @@ private fun KlosPhotoAlbumBrowser(
     libraryId: Int,
     parent: String?,
     onEnter: (KlosPhotoAlbum) -> Unit,
-    onOpen: (List<KlosPhotoAsset>, Int) -> Unit,
+    onOpen: (KlosPhotoTimeline, Int) -> Unit,
 ) {
     val api = koinInject<KlosPhotoApi>()
     val lang = klosLanguage()
@@ -399,20 +402,27 @@ private fun KlosPhotoMessage(title: String, body: String? = null, retry: (() -> 
 }
 
 @Composable
-private fun KlosPhotoViewer(assets: List<KlosPhotoAsset>, startIndex: Int, onDismiss: () -> Unit) {
+private fun KlosPhotoViewer(timeline: KlosPhotoTimeline, startIndex: Int, onDismiss: () -> Unit) {
+    // The live list, so swiping goes on past what the grid had loaded.
+    val state by timeline.state.collectAsState()
+    val assets = state.assets
     val lang = klosLanguage()
     val context = LocalContext.current
     val pager = rememberPagerState(initialPage = startIndex) { assets.size }
     var chrome by remember { mutableStateOf(true) }
     var info by remember { mutableStateOf(false) }
+    LaunchedEffect(pager.currentPage, assets.size) {
+        if (pager.currentPage >= assets.size - 10) timeline.loadMore()
+    }
     Dialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             HorizontalPager(state = pager, modifier = Modifier.fillMaxSize()) { page ->
+                val shown = assets.getOrNull(page) ?: return@HorizontalPager
                 KlosPhotoPage(
-                    asset = assets[page],
+                    asset = shown,
                     current = pager.currentPage == page,
                     onTap = { chrome = !chrome },
                 )
@@ -483,8 +493,11 @@ private fun KlosPhotoPage(asset: KlosPhotoAsset, current: Boolean, onTap: () -> 
                             val pan = event.calculatePan()
                             scale = (scale * zoom).coerceIn(1f, 6f)
                             if (scale > 1f) {
-                                offsetX += pan.x
-                                offsetY += pan.y
+                                // Never past the photo's own edges.
+                                val maxX = size.width * (scale - 1f) / 2f
+                                val maxY = size.height * (scale - 1f) / 2f
+                                offsetX = (offsetX + pan.x).coerceIn(-maxX, maxX)
+                                offsetY = (offsetY + pan.y).coerceIn(-maxY, maxY)
                             } else {
                                 offsetX = 0f
                                 offsetY = 0f
