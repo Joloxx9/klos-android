@@ -405,6 +405,7 @@ sealed class TvMainRoute(val route: String) {
     data object Series : TvMainRoute("main/series")
     data object Music : TvMainRoute("main/music")
     data object Audiobooks : TvMainRoute("main/audiobooks")
+    data object Photos : TvMainRoute("main/photos")
     data object Requests : TvMainRoute("main/requests")
     data object Settings : TvMainRoute("main/settings")
 

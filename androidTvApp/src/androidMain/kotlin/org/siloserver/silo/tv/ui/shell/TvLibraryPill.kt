@@ -81,6 +81,8 @@ enum class TvLibraryPill {
                 Collections,
                 Alphabet,
             )
+            // A Kłos photo library has one page: its own timeline and albums.
+            TvLibraryTabType.Photos -> listOf(Browse)
             TvLibraryTabType.Music -> listOf(
                 Recommended,
                 Browse,

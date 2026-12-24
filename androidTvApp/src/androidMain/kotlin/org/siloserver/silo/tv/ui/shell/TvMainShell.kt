@@ -1560,6 +1560,12 @@ fun TvMainShell(
                         onPlayShuffle = onPlayShuffle,
                     )
                 }
+                shellComposable(TvMainRoute.Photos.route) {
+                    org.siloserver.silo.tv.ui.screens.klos.TvKlosPhotoLibrary(
+                        library = activeLibrary(TvLibraryTabType.Photos),
+                        emptyConfirmed = librariesLoaded && libraries.none { TvLibraryTabType.Photos.matches(it) },
+                    )
+                }
                 shellComposable(TvMainRoute.ForYou.route) {
                     TvRecommendationsScreen(
                         onSavedListItemClick = openContentItemDetail,
@@ -2068,6 +2074,7 @@ private fun mapRouteToRoot(route: String): TvRootDestination? = when (route) {
     TvMainRoute.Series.route -> TvRootDestination.LibraryType(TvLibraryTabType.Series)
     TvMainRoute.Music.route -> TvRootDestination.LibraryType(TvLibraryTabType.Music)
     TvMainRoute.Audiobooks.route -> TvRootDestination.LibraryType(TvLibraryTabType.Audiobooks)
+    TvMainRoute.Photos.route -> TvRootDestination.LibraryType(TvLibraryTabType.Photos)
     TvMainRoute.Calendar.route -> TvRootDestination.Calendar
     TvMainRoute.ForYou.route -> TvRootDestination.ForYou
     // Search maps to null so no top tab is highlighted (trailing icon).
@@ -2096,6 +2103,7 @@ private fun TvRootDestination.toRoute(): String = when (this) {
         TvLibraryTabType.Series -> TvMainRoute.Series.route
         TvLibraryTabType.Music -> TvMainRoute.Music.route
         TvLibraryTabType.Audiobooks -> TvMainRoute.Audiobooks.route
+        TvLibraryTabType.Photos -> TvMainRoute.Photos.route
     }
 }
 

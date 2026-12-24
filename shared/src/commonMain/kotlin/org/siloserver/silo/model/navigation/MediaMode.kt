@@ -39,6 +39,9 @@ private val videoLibraryTypes = setOf(
     // either platform, with nothing to indicate anything was missing.
     // silo-apple hit the same thing and fixed it in #93.
     "mixed",
+    // Kłos photo libraries (photos, videos, Live and Motion Photos) live with video.
+    "photo",
+    "photos",
 )
 
 private val audioLibraryTypes = setOf(

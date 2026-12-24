@@ -8,6 +8,7 @@ import androidx.compose.material.icons.outlined.Tv
 import androidx.compose.material.icons.outlined.Theaters
 import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import org.koin.compose.koinInject
 import org.siloserver.silo.android.ui.metadata.LocalLibrary
 import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
@@ -1639,6 +1640,12 @@ fun LibrariesScreen(
                                 modifier = Modifier.fillMaxSize().padding(top = topInset),
                             )
                         }
+                        org.siloserver.silo.klos.photos.isPhotoLibraryType(selectedLibrary.type) -> {
+                            org.siloserver.silo.android.ui.screens.klos.KlosPhotoLibrary(
+                                libraryId = selectedLibrary.id,
+                                topInset = topInset,
+                            )
+                        }
                         state.selectedTab == LibrariesSubtab.Recommended -> {
                             val actions by viewModel.memberships.actions.collectAsState()
                             val generation by viewModel.memberships.generation.collectAsState()
@@ -1720,7 +1727,8 @@ fun LibrariesScreen(
             hazeState = chromeHaze,
             selectedLibrary = selectedLibrary,
             libraries = state.libraries,
-            tabs = state.availableTabs,
+            // A Kłos photo library brings its own Photos/Albums switch.
+            tabs = if (org.siloserver.silo.klos.photos.isPhotoLibraryType(selectedLibrary?.type)) emptyList() else state.availableTabs,
             headerCount = state.headerCount,
             activeProfile = activeProfile,
             remoteControl = remoteControl,
@@ -2269,6 +2277,7 @@ internal fun libraryIcon(type: String): ImageVector = when (type.trim().lowercas
     "audiobook", "audiobooks" -> Icons.Outlined.Headphones
     "book", "books", "ebook", "ebooks" -> Icons.AutoMirrored.Outlined.MenuBook
     "comic", "comics", "manga" -> Icons.Outlined.AutoStories
+    "photo", "photos" -> Icons.Outlined.PhotoLibrary
     else -> Icons.Outlined.VideoLibrary
 }
 

@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.LocalMovies
 import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.ui.graphics.vector.ImageVector
 import org.siloserver.silo.common.R as CommonR
@@ -28,7 +29,9 @@ enum class TvLibraryTabType {
     Movies,
     Series,
     Music,
-    Audiobooks;
+    Audiobooks,
+    /** Kłos photo libraries. */
+    Photos;
 
     /** Top-bar tab label / cascade context title. */
     @get:StringRes
@@ -38,6 +41,7 @@ enum class TvLibraryTabType {
             Series -> CommonR.string.topBar_series
             Music -> CommonR.string.topBar_music
             Audiobooks -> CommonR.string.topBar_audiobooks
+            Photos -> CommonR.string.klos_topBar_photos
         }
 
     /** The empty state when the profile can see no library of this type. */
@@ -48,6 +52,7 @@ enum class TvLibraryTabType {
             Series -> CommonR.string.shell_library_noSeries
             Music -> CommonR.string.shell_library_noMusic
             Audiobooks -> CommonR.string.shell_library_noAudiobooks
+            Photos -> CommonR.string.klos_shell_library_noPhotos
         }
 
     /**
@@ -62,6 +67,7 @@ enum class TvLibraryTabType {
             Series -> Icons.Filled.Tv
             Music -> Icons.Filled.MusicNote
             Audiobooks -> Icons.Filled.Headphones
+            Photos -> Icons.Filled.PhotoLibrary
         }
 
     /**
@@ -79,6 +85,7 @@ enum class TvLibraryTabType {
             Series -> type in SERIES_TYPES || type == "mixed"
             Music -> type in MUSIC_TYPES
             Audiobooks -> isAudiobookLikeLibraryType(library.type)
+            Photos -> org.siloserver.silo.klos.photos.isPhotoLibraryType(library.type)
         }
     }
 
