@@ -14,6 +14,8 @@ import org.siloserver.silo.android.ui.metadata.LocalLibrary
 import org.siloserver.silo.android.ui.components.PosterArtworkAspectRatio
 import org.siloserver.silo.android.ui.components.CollectionPosterCard
 import org.siloserver.silo.android.ui.components.CustomizeRowsButton
+import org.siloserver.silo.android.ui.components.PullableEmptyPage
+import org.siloserver.silo.android.ui.components.PullablePage
 import org.siloserver.silo.model.navigation.isAudiobookLikeLibraryType
 import org.siloserver.silo.common.i18n.UiText
 import org.siloserver.silo.common.i18n.currentFormatLocale
@@ -26,7 +28,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -114,6 +115,7 @@ import org.siloserver.silo.android.ui.components.PosterGridSkeleton
 import org.siloserver.silo.android.ui.components.TabTopBarActions
 import org.siloserver.silo.android.ui.components.SortFilterControlsRow
 import org.siloserver.silo.android.ui.components.SortMenuOption
+import org.siloserver.silo.android.ui.components.posterGridMinWidth
 import dev.chrisbanes.haze.rememberHazeState
 import dev.chrisbanes.haze.hazeSource
 import dev.chrisbanes.haze.HazeState
@@ -130,6 +132,8 @@ import org.siloserver.silo.android.ui.components.rememberTabHeaderScrim
 import androidx.compose.material.icons.filled.Cancel
 import org.siloserver.silo.common.settings.BrowsePrefsStore
 import org.siloserver.silo.android.ui.screens.browse.CatalogGrid
+import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBar
+import org.siloserver.silo.android.ui.screens.browse.LoadMoreRetryBarInset
 import org.siloserver.silo.common.R as CommonR
 import org.siloserver.silo.android.ui.screens.browse.CatalogViewDensity
 import org.siloserver.silo.android.ui.screens.browse.FilterSheet
@@ -149,7 +153,6 @@ import org.siloserver.silo.catalog.sort.CatalogSortField
 import org.siloserver.silo.catalog.sort.CatalogSortRelevance
 import org.siloserver.silo.common.catalog.directionLabelRes
 import org.siloserver.silo.common.catalog.labelRes
-import org.siloserver.silo.common.cards.LocalCardPresentation
 import org.siloserver.silo.common.ui.components.DeferImagePresentationWhileScrolling
 import org.siloserver.silo.common.diagnostics.DiagnosticsListLogger
 import org.siloserver.silo.common.diagnostics.DiagnosticsListSnapshot
@@ -173,6 +176,7 @@ import org.siloserver.silo.model.section.LibraryCollection
 import org.siloserver.silo.model.section.ResolvedSection
 import org.siloserver.silo.model.section.SectionCollectionCard
 import org.siloserver.silo.network.ApiResult
+import org.siloserver.silo.network.isExpiredCursor
 import org.siloserver.silo.network.apiv2.CatalogContinuationV2
 import org.siloserver.silo.repository.CatalogRepository
 import org.siloserver.silo.repository.HomeRealtimeCoordinator
@@ -223,6 +227,8 @@ data class LibrariesUiState(
     val selectedLibraryId: Int? = null,
     val mediaScope: String? = null,
     val selectedTab: LibrariesSubtab = LibrariesSubtab.Recommended,
+    /** The viewer pulled the open page down and it is being read again. */
+    val isRefreshing: Boolean = false,
     val isLoadingSections: Boolean = false,
     val sections: List<ResolvedSection> = emptyList(),
     val membershipRead: RecommendationMembershipRead? = null,
@@ -247,6 +253,8 @@ data class LibrariesUiState(
     val catalogDensity: CatalogViewDensity = CatalogViewDensity.Normal,
     val browseSort: CatalogSortField = DefaultLibraryBrowseSort,
     val catalogError: UiText? = null,
+    /** A later Browse page failed; the titles stay and paging can be retried. */
+    val catalogLoadMoreError: UiText? = null,
     val isLoadingCollections: Boolean = false,
     val collectionSections: List<LibraryCollectionSection> = emptyList(),
     val collectionsError: UiText? = null,
@@ -392,7 +400,7 @@ class LibrariesViewModel(
     private val letterJumpController = CatalogLetterJump(
         scope = viewModelScope,
         repository = catalogRepository,
-        overlay = { overlayLocalState(it) },
+        overlay = ::overlayLocalState,
     )
     val letterJump: StateFlow<CatalogLetterJumpState?> = letterJumpController.state
 
@@ -506,6 +514,20 @@ class LibrariesViewModel(
     fun onServerChange() {
         changes++
         if (_uiState.value.selectedTab == LibrariesSubtab.Recommended) refreshOpenPage()
+    }
+
+    /** Read the open page again, with the indicator up. As on Home, a failed one leaves the page as it was. */
+    fun pullToRefresh() {
+        if (_uiState.value.isRefreshing) return
+        _uiState.update { it.copy(isRefreshing = true) }
+        refreshLibraryList()
+        changes++
+        refreshOpenPage()
+        val refresh = openPageRefresh
+        viewModelScope.launch {
+            refresh?.join()
+            _uiState.update { it.copy(isRefreshing = false) }
+        }
     }
 
     private fun isStale(page: LibrariesSubtab): Boolean = changesRead.getOrElse(page) { 0 } != changes
@@ -785,6 +807,8 @@ class LibrariesViewModel(
      * Added, newest first — when nothing is saved.
      */
     private fun resetForLibrary(libraryId: Int?, mediaScope: String?) {
+        // A pull on the page being left must not keep its indicator over the new one.
+        openPageRefresh?.cancel()
         recommendedJob?.cancel()
         recommendedLoadedLibraryId = null
         browseLoadedLibraryId = null
@@ -826,6 +850,7 @@ class LibrariesViewModel(
                 availableFilters = null,
                 preserveFilters = libraryId?.let { id -> browsePrefs?.preserveEnabled(id, mediaScope) } ?: true,
                 catalogError = null,
+                catalogLoadMoreError = null,
                 collectionSections = emptyList(),
                 collectionsError = null,
                 isLoadingCollections = false,
@@ -931,7 +956,7 @@ class LibrariesViewModel(
         if (state.catalogError != null || state.isLoadingCatalog || state.isLoadingMoreCatalog || !state.catalogHasMore) return
         // The next page follows on from the list the refresh is about to show; the grid asks again then.
         if (state.isRefreshingCatalog) return
-        loadCatalog(libraryId, reset = false, force = true)
+        loadCatalog(libraryId, reset = catalogContinuation == null, force = true)
     }
 
     private fun loadCurrentTab(libraryId: Int, force: Boolean) {
@@ -1115,19 +1140,21 @@ class LibrariesViewModel(
                 if (!isCatalogRequestCurrent(requestGeneration, requestIdentity, it)) {
                     it
                 } else if (reset) {
-                    it.copy(isLoadingCatalog = true, isLoadingMoreCatalog = false, catalogError = null, catalogLibraryHasItems = null)
+                    it.copy(isLoadingCatalog = true, isLoadingMoreCatalog = false, catalogError = null, catalogLoadMoreError = null, catalogLibraryHasItems = null)
                 } else {
-                    it.copy(isLoadingMoreCatalog = true, catalogError = null)
+                    it.copy(isLoadingMoreCatalog = true, catalogLoadMoreError = null)
                 }
             }
 
             var offline = false
+            val readAtMs = System.currentTimeMillis()
             when (
                 val result = browsePage(requestState, libraryId, if (reset) null else catalogContinuation, limit) { offline = true }
             ) {
                 is ApiResult.Success -> {
                     // Overlay local optimistic watched/favorite (mirrors Home/Browse).
-                    val overlaid = overlayLocalState(result.data.items)
+                    // The saved page can predate any change made here.
+                    val overlaid = overlayLocalState(result.data.items, if (offline) 0L else readAtMs)
                     if (!isCatalogRequestCurrent(requestGeneration, requestIdentity)) return@launch
                     // Loading stays up meanwhile, so the wrong message never flashes.
                     val libraryHasItems = if (reset) libraryHasItems(requestState, libraryId, overlaid) else null
@@ -1159,28 +1186,21 @@ class LibrariesViewModel(
                         }
                     }
                 }
-                is ApiResult.Error -> {
+                is ApiResult.Error, is ApiResult.NetworkError -> {
                     if (!isCatalogRequestCurrent(requestGeneration, requestIdentity)) return@launch
-                    _uiState.update {
-                        if (isCatalogRequestCurrent(requestGeneration, requestIdentity, it)) {
-                            it.copy(
-                                isLoadingCatalog = false,
-                                isLoadingMoreCatalog = false,
-                                catalogError = result.errorText(CommonR.string.library_error_loadCatalog),
-                            )
-                        } else {
-                            it
-                        }
+                    if (result.isExpiredCursor) catalogContinuation = null
+                    val message = if (result is ApiResult.NetworkError) {
+                        result.detailedErrorText()
+                    } else {
+                        result.errorText(CommonR.string.library_error_loadCatalog)
                     }
-                }
-                is ApiResult.NetworkError -> {
-                    if (!isCatalogRequestCurrent(requestGeneration, requestIdentity)) return@launch
                     _uiState.update {
                         if (isCatalogRequestCurrent(requestGeneration, requestIdentity, it)) {
                             it.copy(
                                 isLoadingCatalog = false,
                                 isLoadingMoreCatalog = false,
-                                catalogError = result.detailedErrorText(),
+                                catalogError = if (reset) message else it.catalogError,
+                                catalogLoadMoreError = message.takeUnless { reset },
                             )
                         } else {
                             it
@@ -1217,6 +1237,7 @@ class LibrariesViewModel(
         // Past the first page, the largest pages take the fewest reads.
         val limit = if (titlesWanted() > pageSize) CatalogPositionPager.PAGE_SIZE else request.firstPageLimit
         val pages = mutableListOf<CatalogResponse>()
+        val readAtMs = System.currentTimeMillis()
         do {
             var offline = false
             val page = browsePage(request, libraryId, pages.lastOrNull()?.continuation, limit) { offline = true }
@@ -1225,7 +1246,7 @@ class LibrariesViewModel(
         } while (page.data.continuation != null && pages.sumOf { it.items.size } < titlesWanted())
         val first = pages.first()
         val last = pages.last()
-        val fresh = overlayLocalState(pages.flatMap { it.items })
+        val fresh = overlayLocalState(pages.flatMap { it.items }, readAtMs)
         val libraryHasItems = libraryHasItems(request, libraryId, fresh)
         if (!isCatalogRequestCurrent(generation, identity)) return
         if (request.isTitleOrdered && !letterJumpController.refresh(request.letterQuery(libraryId), fresh.withSavedWatched(savedWatched.drop(savedBefore)), first.windowCursor)) {
@@ -1244,6 +1265,7 @@ class LibrariesViewModel(
                 catalogLibraryHasItems = libraryHasItems,
                 browseMediaType = facetMediaType(fresh) ?: it.browseMediaType,
                 catalogError = null,
+                catalogLoadMoreError = null,
             )
         }
     }
@@ -1302,17 +1324,17 @@ class LibrariesViewModel(
         if (isAudiobookItemType(first.type)) BrowseFacetMediaType.Audiobook else BrowseFacetMediaType.Video
     }
 
-    /** Overlay local optimistic watched/favorite onto the library grid (local
-     *  non-null wins), so an offline mutation shows immediately. Mirrors Home/
-     *  Browse. No-op on the default port. */
-    private suspend fun overlayLocalState(items: List<BrowseItem>): List<BrowseItem> {
+    /** Overlay local optimistic watched/favorite onto the library grid, so an
+     *  offline mutation, or one made after the read that started at [readAtMs],
+     *  shows immediately. Mirrors Home/Browse. No-op on the default port. */
+    private suspend fun overlayLocalState(items: List<BrowseItem>, readAtMs: Long): List<BrowseItem> {
         val ids = items.map { it.contentId }.distinct()
         if (ids.isEmpty()) return items
         val local = userItemState.localContentStates(ids)
         if (local.isEmpty()) return items
         return items.map { item ->
             val ls = local[item.contentId] ?: return@map item
-            item.copy(userState = item.userState.withLocalContentState(ls))
+            item.copy(userState = item.userState.withLocalContentState(ls, readAtMs))
         }
     }
 
@@ -1603,7 +1625,10 @@ fun LibrariesScreen(
             .background(MaterialTheme.colorScheme.background),
     ) {
         CompositionLocalProvider(LocalLibrary provides state.selectedLibraryId?.toString()) {
-            LibraryContentViewport(
+            PullablePage(
+                isRefreshing = state.isRefreshing,
+                onRefresh = viewModel::pullToRefresh,
+                topInset = chromeHeight,
                 modifier = Modifier
                     .fillMaxSize()
                     // Background inside the source so the glass captures an
@@ -1750,17 +1775,6 @@ fun LibrariesScreen(
 }
 
 @Composable
-private fun LibraryContentViewport(
-    modifier: Modifier = Modifier,
-    content: @Composable BoxScope.() -> Unit,
-) {
-    Box(
-        modifier = modifier.fillMaxWidth(),
-        content = content,
-    )
-}
-
-@Composable
 private fun RecommendedTabContent(
     state: LibrariesUiState,
     listState: androidx.compose.foundation.lazy.LazyListState,
@@ -1805,13 +1819,14 @@ private fun RecommendedTabContent(
             )
         }
         state.sections.isEmpty() -> {
-            EmptyStateView(
-                title = stringResource(CommonR.string.library_noRecommendations),
-                subtitle = stringResource(CommonR.string.library_noRecommendationsBody),
-                icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }?.type.orEmpty()),
-                modifier = Modifier.fillMaxSize().padding(top = topInset),
-                action = { CustomizeRowsButton(customizeRows, onClick = onCustomize) },
-            )
+            PullableEmptyPage(Modifier.fillMaxSize().padding(top = topInset)) {
+                EmptyStateView(
+                    title = stringResource(CommonR.string.library_noRecommendations),
+                    subtitle = stringResource(CommonR.string.library_noRecommendationsBody),
+                    icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }?.type.orEmpty()),
+                    action = { CustomizeRowsButton(customizeRows, onClick = onCustomize) },
+                )
+            }
         }
         else -> {
             // No hero carousel (matches iOS): a `featured` section is just
@@ -1971,32 +1986,35 @@ private fun BrowseTabContent(
             state.catalogItems.isEmpty() -> {
                 Column(modifier = Modifier.fillMaxSize().padding(top = topInset)) {
                     Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { controlsHeader() }
-                    EmptyStateView(
-                        title = stringResource(
-                            when (state.catalogLibraryHasItems) {
-                                false -> CommonR.string.library_empty
-                                true -> CommonR.string.library_noMatchesShort
-                                null -> if (isCustomised) CommonR.string.library_noMatchesShort else CommonR.string.library_noItems
-                            },
-                        ),
-                        subtitle = stringResource(
-                            when (state.catalogLibraryHasItems) {
-                                false -> CommonR.string.library_emptyBody
-                                true -> CommonR.string.library_noTitlesMatchFilters
-                                null -> if (isCustomised) {
-                                    CommonR.string.library_noTitlesMatchSortOrFilters
-                                } else {
-                                    CommonR.string.library_trySwitchingLibraries
-                                }
-                            },
-                        ),
-                        icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }?.type.orEmpty()),
-                        modifier = Modifier.weight(1f),
-                    )
+                    PullableEmptyPage(Modifier.weight(1f)) {
+                        EmptyStateView(
+                            title = stringResource(
+                                when (state.catalogLibraryHasItems) {
+                                    false -> CommonR.string.library_empty
+                                    true -> CommonR.string.library_noMatchesShort
+                                    null -> if (isCustomised) CommonR.string.library_noMatchesShort else CommonR.string.library_noItems
+                                },
+                            ),
+                            subtitle = stringResource(
+                                when (state.catalogLibraryHasItems) {
+                                    false -> CommonR.string.library_emptyBody
+                                    true -> CommonR.string.library_noTitlesMatchFilters
+                                    null -> if (isCustomised) {
+                                        CommonR.string.library_noTitlesMatchSortOrFilters
+                                    } else {
+                                        CommonR.string.library_trySwitchingLibraries
+                                    }
+                                },
+                            ),
+                            icon = libraryIcon(state.libraries.firstOrNull { it.id == state.selectedLibraryId }?.type.orEmpty()),
+                        )
+                    }
                 }
             }
             else -> {
                 val dateLocale = currentFormatLocale()
+                // The letter index can arrive after a page failed; its grid reads by position.
+                val showRetry = state.catalogLoadMoreError != null && letterJump == null
                 CatalogGrid(
                     items = state.catalogItems,
                     // A re-sort keeps the old page up while it reloads, and
@@ -2004,7 +2022,8 @@ private fun BrowseTabContent(
                     // that reload as loading so the grid asks again once it
                     // ends, even if the new page equals the old one.
                     isLoadingMore = state.isLoadingMoreCatalog || state.isLoadingCatalog,
-                    hasMore = state.catalogHasMore && !state.isRefreshingCatalog,
+                    // A failed page waits for Retry instead of re-firing as the grid settles.
+                    hasMore = state.catalogHasMore && state.catalogLoadMoreError == null && !state.isRefreshingCatalog,
                     onItemClick = onItemClick,
                     onLoadMore = onLoadMore,
                     // Date sorts surface the sorted-by date under each card
@@ -2020,12 +2039,24 @@ private fun BrowseTabContent(
                     onPrepareLetterJump = onPrepareLetterJump,
                     letterJumpPosition = letterJumpPosition,
                     viewDensity = state.catalogDensity,
-                    bottomContentInset = LocalBottomChromeInset.current,
+                    bottomContentInset = LocalBottomChromeInset.current +
+                        if (showRetry) LoadMoreRetryBarInset else 0.dp,
                     topContentInset = topInset,
                     header = controlsHeader,
                     gridState = gridState,
                     modifier = Modifier.fillMaxSize(),
                 )
+                if (showRetry) {
+                    LoadMoreRetryBar(
+                        onRetry = onLoadMore,
+                        // A list being read again takes no next page; see loadMoreCatalog.
+                        enabled = !state.isRefreshingCatalog,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = LocalBottomChromeInset.current)
+                            .padding(16.dp),
+                    )
+                }
             }
         }
     }
@@ -2102,12 +2133,13 @@ private fun CollectionsTabContent(
             )
         }
         state.collectionSections.isEmpty() -> {
-            EmptyStateView(
-                title = stringResource(CommonR.string.library_noCollections),
-                subtitle = stringResource(CommonR.string.library_noCollectionsBody),
-                icon = Icons.Default.VideoLibrary,
-                modifier = Modifier.fillMaxSize().padding(top = topInset),
-            )
+            PullableEmptyPage(Modifier.fillMaxSize().padding(top = topInset)) {
+                EmptyStateView(
+                    title = stringResource(CommonR.string.library_noCollections),
+                    subtitle = stringResource(CommonR.string.library_noCollectionsBody),
+                    icon = Icons.Default.VideoLibrary,
+                )
+            }
         }
         else -> {
             // iOS `LibraryCollectionsView`: adaptive poster grid with shared
@@ -2116,8 +2148,7 @@ private fun CollectionsTabContent(
             DeferImagePresentationWhileScrolling(gridState) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(
-                    state.catalogDensity.minCardWidth *
-                        LocalCardPresentation.current.posterSize.posterScale,
+                    posterGridMinWidth(state.catalogDensity.minCardWidth),
                 ),
                 state = gridState,
                 horizontalArrangement = Arrangement.spacedBy(MediaGridDefaults.PosterGridHorizontalSpacing),
