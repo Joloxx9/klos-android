@@ -685,6 +685,23 @@ fun PlayerOverlay(
             )
         }
 
+        // Kłos: who is on screen, while paused, between the top bar and the timeline.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(top = 72.dp, end = 16.dp, bottom = 120.dp)
+                .zIndex(2f),
+            contentAlignment = Alignment.TopEnd,
+        ) {
+            org.siloserver.silo.common.klos.KlosOnScreenPanel(
+                contentId = state.contentId,
+                fileId = state.mediaFileId.takeIf { state.sessionId != null },
+                positionSeconds = shownPosition,
+                paused = state.isPaused && controlsShown && !tabletopMode && !anyMenuOpen && subtitleSyncNotice == null,
+            )
+        }
+
         // The measured reach includes the bottom safe inset on tabletop.
         val bottomEndSlotModifier = Modifier
             .align(Alignment.BottomEnd)

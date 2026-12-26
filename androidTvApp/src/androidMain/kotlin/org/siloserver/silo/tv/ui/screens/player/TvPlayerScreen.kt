@@ -2916,6 +2916,15 @@ fun TvPlayerScreen(
                         )
                     }
                     TvPlayerClockScope(viewModel, roomPendingSeekSeconds) { clock ->
+                    // Kłos: who is on screen, while paused.
+                    org.siloserver.silo.common.klos.KlosOnScreenPanel(
+                        contentId = state.contentId,
+                        fileId = state.mediaFileId.takeIf { state.sessionId != null },
+                        positionSeconds = clock.position,
+                        paused = state.isPaused && !state.isScrubbing && !state.hudOpen && !showPartyPanel,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(top = 88.dp, end = 48.dp),
+                        television = true,
+                    )
                     TvPlayerIdleOverlay(
                         title = state.title,
                         eyebrow = tvPlayerEyebrow(state),

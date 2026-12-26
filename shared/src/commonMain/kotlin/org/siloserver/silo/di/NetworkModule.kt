@@ -135,6 +135,7 @@ val networkModule = module {
     }
     single { EventsSocketV2Api(get(), get(), get(), getOrNull()) }
     single { org.siloserver.silo.klos.photos.KlosPhotoApi(get(), get()) }
+    single { org.siloserver.silo.klos.onscreen.KlosOnScreenApi(get(), get()) }
     single<HomeRealtimeClient> { DefaultHomeRealtimeClient(get()) }
     single<CalendarApi> { DefaultCalendarApi(get(), get(), get()) }
     single { HealthApi(get()) }
